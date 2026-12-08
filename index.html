@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>旅遊口譯</title>
+<meta name="theme-color" content="#0f2a33">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="旅遊口譯">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" id="touchIcon">
+<style>
+/* 面對面口譯：手機平放桌上，上半畫面轉 180° 給對方看，下半給自己。 */
+:root{
+  --bg:#f4f1ea; --ink:#17232a; --muted:#6b7a80; --line:#d9d3c6;
+  --me:#ffffff; --them:#e3f1ef; --themInk:#0f3b3f;
+  --bar:#0f2a33; --barInk:#e8f3f3; --accent:#ff6b4a; --accent2:#13a89e;
+  --font:"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0d171b; --ink:#e9eef0; --muted:#8fa1a7; --line:#24343a;
+  --me:#15232a; --them:#0f2d30; --themInk:#d6f2ef; --bar:#061216; --barInk:#e8f3f3;
+}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 var(--font);overflow:hidden;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button{font:inherit;color:inherit;cursor:pointer}
+.app{height:100dvh;display:grid;grid-template-rows:1fr auto 1fr}
+.half{display:flex;flex-direction:column;overflow:hidden;padding:12px 14px}
+.half.me{background:var(--me);padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.half.them{background:var(--them);color:var(--themInk);padding-bottom:max(12px,env(safe-area-inset-top))}
+.app.face .half.them{transform:rotate(180deg)}
+.app:not(.face) .half.them{padding-top:max(12px,env(safe-area-inset-top));padding-bottom:12px}
+.lang{font-size:13px;color:var(--muted);display:flex;justify-content:space-between;gap:8px}
+.half.them .lang{color:inherit;opacity:.7}
+.msgs{flex:1;overflow-y:auto;padding:6px 0;display:flex;flex-direction:column;gap:10px;-webkit-overflow-scrolling:touch}
+.empty{margin:auto;text-align:center;color:var(--muted);font-size:15px;max-width:22em}
+.half.them .empty{color:inherit;opacity:.65}
+.b{max-width:92%;padding:8px 12px;border-radius:14px;font-size:17px;line-height:1.4;cursor:pointer}
+.b small{display:block;font-size:13px;opacity:.65;margin-top:2px}
+.b.mine{align-self:flex-end;background:rgba(19,168,158,.14)}
+.b.other{align-self:flex-start;background:rgba(127,127,127,.12)}
+.b.last{font-size:clamp(22px,6.4vw,30px);font-weight:600}
+.talk{margin-top:8px;height:68px;border:0;border-radius:34px;background:var(--accent);color:#fff;
+  font-size:19px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:10px;
+  touch-action:none;box-shadow:0 4px 14px rgba(255,107,74,.35);transition:transform .12s,background .12s}
+.half.them .talk{background:var(--accent2);box-shadow:0 4px 14px rgba(19,168,158,.35)}
+.talk.on{transform:scale(1.04);background:#e0392a}
+.half.them .talk.on{background:#0b7f77}
+.app.auto .talk{display:none}
+.talk svg{width:24px;height:24px}
+</style>
+</head>
+<body>
+<div class="app face" id="app">
+  <section class="half them" id="themHalf">
+    <div class="lang"><span id="themLangLbl"></span><span id="themStatus"></span></div>
+    <div class="msgs" id="themMsgs"></div>
+    <button class="talk" id="themBtn" aria-label="對方按住說話"></button>
+  </section>
+
+  <style>
+  .bar{background:var(--bar);color:var(--barInk);display:flex;align-items:center;gap:8px;padding:8px 10px;position:relative}
+  .bar .st{flex:1;font-size:14px;display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dot{width:10px;height:10px;border-radius:50%;background:#5c6f75;flex:none}
+  .dot.rec{background:var(--accent);animation:pulse 1s infinite}
+  .dot.busy{background:#ffd166;animation:pulse .6s infinite}
+  .dot.listen{background:var(--accent2);animation:pulse 1.4s infinite}
+  @keyframes pulse{50%{opacity:.35}}
+  .ib{border:0;background:rgba(255,255,255,.1);border-radius:12px;min-width:44px;height:44px;padding:0 12px;
+     display:flex;align-items:center;justify-content:center;gap:6px;font-size:14px}
+  .ib svg{width:20px;height:20px}
+  .ib.hot{background:var(--accent2);color:#fff}
+  .ib[hidden]{display:none}
+  .toast{position:absolute;left:50%;bottom:calc(100% + 8px);transform:translateX(-50%);background:#222;color:#fff;
+     padding:8px 14px;border-radius:10px;font-size:14px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .2s;z-index:5}
+  .toast.show{opacity:.95}
+  </style>
+  <nav class="bar">
+    <div class="st"><span class="dot" id="dot"></span><span id="status">準備就緒</span></div>
+    <button class="ib" id="modeBtn" aria-label="切換說話模式"></button>
+    <button class="ib" id="listenBtn" hidden></button>
+    <button class="ib" id="setBtn" aria-label="設定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    <div class="toast" id="toast"></div>
+  </nav>
+
+  <section class="half me" id="meHalf">
+    <div class="lang"><span id="meLangLbl"></span><span id="meStatus"></span></div>
+    <div class="msgs" id="meMsgs"></div>
+    <button class="talk" id="meBtn" aria-label="我按住說話"></button>
+  </section>
+</div>
+
+<style>
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:flex-end;justify-content:center;z-index:10}
+.sheet.open{display:flex}
+.panel{background:var(--bg);color:var(--ink);width:min(560px,100%);max-height:92dvh;overflow-y:auto;
+  border-radius:20px 20px 0 0;padding:18px 18px max(18px,env(safe-area-inset-bottom));-webkit-user-select:text;user-select:text}
+.panel h2{font-size:22px;margin:0 0 4px}
+.panel p.hint{margin:0 0 14px;color:var(--muted);font-size:14px}
+.f{display:block;margin:12px 0}
+.f>span{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
+.f input,.f select{width:100%;height:46px;border:1px solid var(--line);border-radius:12px;padding:0 12px;font:16px var(--font);
+  background:var(--me);color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:end}
+.row .ib{background:var(--line);color:var(--ink);margin-bottom:12px}
+.tg{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:15px}
+.tg small{display:block;color:var(--muted);font-size:13px}
+.tg input{width:24px;height:24px;flex:none;accent-color:var(--accent2)}
+.acts{display:flex;gap:10px;margin-top:16px}
+.acts button{flex:1;height:48px;border-radius:14px;border:1px solid var(--line);background:var(--me);font-weight:600}
+.acts .pri{background:var(--bar);color:var(--barInk);border:0}
+.warn{background:#ffe9e3;color:#8a2a14;border-radius:12px;padding:10px 12px;font-size:14px;margin:8px 0}
+.panel a{color:var(--accent2)}
+details{margin-top:10px;font-size:14px}
+</style>
+<div class="sheet" id="sheet">
+  <div class="panel" role="dialog" aria-label="設定">
+    <h2>旅遊口譯設定</h2>
+    <p class="hint">設定只存在這支手機上。</p>
+    <div class="warn" id="secureWarn" hidden>這個網頁需要用 <b>https://</b> 網址開啟，手機才允許使用麥克風。</div>
+
+    <label class="f"><span>Gemini API Key（到 aistudio.google.com 免費申請）</span>
+      <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 API Key"></label>
+
+    <div class="row">
+      <label class="f"><span>我說的語言</span><select id="myLang"></select></label>
+      <button class="ib" id="swapBtn" aria-label="交換語言">⇄</button>
+      <label class="f"><span>對方說的語言</span><select id="theirLang"></select></label>
+    </div>
+    <p class="hint" id="langNote"></p>
+
+    <label class="tg"><span>面對面模式<small>上半畫面轉向對方，手機平放在兩人中間</small></span><input type="checkbox" id="face"></label>
+    <label class="tg"><span>唸出給對方的譯文<small>用手機喇叭把你的話唸成對方的語言</small></span><input type="checkbox" id="speakThem"></label>
+    <label class="tg"><span>也唸出給我的譯文<small>不方便看螢幕時（例如走路問路）很好用</small></span><input type="checkbox" id="speakMe"></label>
+    <label class="tg"><span>口語意譯<small>不逐字對照、意思完整，翻得較快較順</small></span><input type="checkbox" id="natural"></label>
+    <label class="f"><span>自動偵測模式的收音靈敏度</span>
+      <select id="sens"><option value="low">低（吵雜的街頭、市場）</option><option value="mid">中</option><option value="high">高（安靜的室內）</option></select></label>
+
+    <details><summary>進階</summary>
+      <label class="f"><span>指定 Gemini 模型（留空＝自動）</span><input id="model" spellcheck="false" placeholder="例如 gemini-3.8-flash"></label>
+    </details>
+
+    <div class="acts">
+      <button id="clearBtn">清除對話紀錄</button>
+      <button class="pri" id="doneBtn">完成</button>
+    </div>
+  </div>
+</div>
+
+<script>
+{
+// ---------- 語言 ----------
+const LANGS={
+  zh:{label:'中文',name:'繁體中文（台灣華語）',speech:'台灣華語，常夾雜台語（台灣閩南語）的詞彙或整句，也常夾雜英文單字',tts:'zh-TW',hold:'按住說話',empty:'按住下方按鈕說中文'},
+  nan:{label:'台語',name:'台語（台灣閩南語），以常見台語漢字書寫',speech:'台語（台灣閩南語），常夾雜華語及源自日語、英語的外來語',tts:null,hold:'按住講話',empty:'按住下方按鈕講台語'},
+  en:{label:'英文 English',name:'英文',speech:'英文',tts:'en-US',hold:'Hold to talk',empty:'Hold the button below and speak English'},
+  ja:{label:'日文 日本語',name:'日文',speech:'日文',tts:'ja-JP',hold:'押しながら話す',empty:'下のボタンを押しながら日本語で話してください'},
+  ko:{label:'韓文 한국어',name:'韓文',speech:'韓文',tts:'ko-KR',hold:'누르고 말하기',empty:'아래 버튼을 누른 채 한국어로 말하세요'},
+  th:{label:'泰文 ไทย',name:'泰文',speech:'泰文',tts:'th-TH',hold:'กดค้างแล้วพูด',empty:'กดปุ่มด้านล่างค้างไว้แล้วพูดภาษาไทย'},
+  vi:{label:'越南文 Tiếng Việt',name:'越南文',speech:'越南文',tts:'vi-VN',hold:'Giữ để nói',empty:'Giữ nút bên dưới và nói tiếng Việt'},
+  fr:{label:'法文 Français',name:'法文',speech:'法文',tts:'fr-FR',hold:'Maintenir pour parler',empty:'Maintenez le bouton et parlez français'},
+  de:{label:'德文 Deutsch',name:'德文',speech:'德文',tts:'de-DE',hold:'Halten zum Sprechen',empty:'Taste gedrückt halten und Deutsch sprechen'},
+  es:{label:'西班牙文 Español',name:'西班牙文',speech:'西班牙文',tts:'es-ES',hold:'Mantén para hablar',empty:'Mantén pulsado el botón y habla en español'},
+  it:{label:'義大利文 Italiano',name:'義大利文',speech:'義大利文',tts:'it-IT',hold:'Tieni premuto e parla',empty:'Tieni premuto il pulsante e parla italiano'},
+};
+const MY_CHOICES=Object.keys(LANGS).filter(k=>k!=='nan'); // 台語沒有通行字幕，講台語的人選「中文」即可
+const TW=['zh','nan'];
+
+const STYLE_NATURAL='採用「口語意譯」而非逐字翻譯：先理解整句的意思，再用目標語言自然、順口的說法表達，不必照原文字序一一對應。意思要完整保留，不要刻意刪減或摘要；只省略沒有資訊的語助詞、口頭禪、重複與說到一半的自我修正。數字、價錢、時間、地名、人名務必正確保留。';
+const STYLE_FULL='請逐句完整、忠實地翻譯，盡量貼近原文用字，只去掉明顯的口頭禪。數字、價錢、時間、地名、人名務必正確保留。';
+const TAIWAN='【台灣語境】華語、台語、英文常在同一句裡混用，這是正常說話方式，不是雜訊。台語詞彙與俗語請依實際語意理解並譯出意思，不要照字面直譯，例如「歹勢」＝不好意思、「無要緊」＝沒關係、「按怎」＝怎麼了／怎麼做、「足讚」＝很棒、「這偌濟錢」＝這多少錢。寫中文時一律用繁體字、台灣慣用詞與全形標點，避免中國大陸用語。';
+
+const MODELS=['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.5-flash'];
+const THINK=['minimal','low',null];
+const SENS={low:0.03,mid:0.015,high:0.007};
+const SILENCE_END=0.7, MAX_SEG=10, MIN_SPEECH=0.35, PRE_ROLL=0.4, HOLD_TAIL=250, HOLD_MAX=30;
+
+// ---------- 設定與紀錄（只存在本機） ----------
+const DEF={key:'',my:'zh',their:'ja',mode:'hold',face:true,speakThem:true,speakMe:false,natural:true,sens:'mid',model:''};
+const load=(k,d)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const S=Object.assign({},DEF,load('tt.settings',{}));
+if(!MY_CHOICES.includes(S.my))S.my='zh'; if(!LANGS[S.their])S.their='ja';
+let log=load('tt.log',[]); if(!Array.isArray(log))log=[];
+let modelIdx=0, thinkIdx=0;
+
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MIC='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+
+// ---------- 介面 ----------
+let toastT;
+function toast(msg,ms=2600){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),ms)}
+function setStatus(text,kind=''){$('status').textContent=text;$('dot').className='dot'+(kind?' '+kind:'')}
+
+function applyUI(){
+  const M=LANGS[S.my],T=LANGS[S.their];
+  $('app').classList.toggle('face',S.face);
+  $('app').classList.toggle('auto',S.mode==='auto');
+  $('meLangLbl').textContent='我 · '+M.label;
+  $('themLangLbl').textContent=T.label;
+  $('meBtn').innerHTML=MIC+'<span>'+esc(M.hold)+'</span>';
+  $('themBtn').innerHTML=MIC+'<span>'+esc(T.hold)+'</span>';
+  $('modeBtn').textContent=S.mode==='auto'?'自動偵測':'按住說話';
+  $('listenBtn').hidden=S.mode!=='auto';
+  $('listenBtn').textContent=listening?'■ 停止':'▶ 開始聆聽';
+  $('listenBtn').classList.toggle('hot',listening);
+  render();
+}
+
+function render(){
+  const M=LANGS[S.my],T=LANGS[S.their];
+  const items=log.slice(-60);
+  const side=(view)=>{
+    if(!items.length)return '<div class="empty">'+esc(view==='me'?M.empty:T.empty)+(view==='me'&&S.mode==='auto'?'<br>（自動偵測：按中間的「開始聆聽」）':'')+'</div>';
+    return items.map((m,i)=>{
+      const own=m.who===view;
+      const main=own?m.original:m.translation, sub=own?m.translation:m.original;
+      return '<div class="b '+(own?'mine':'other')+(i===items.length-1?' last':'')+'" data-i="'+(log.length-items.length+i)+'" data-v="'+view+'">'
+        +esc(main||'…')+(sub?'<small>'+esc(sub)+'</small>':'')+'</div>';
+    }).join('');
+  };
+  for(const v of ['me','them']){const box=$(v==='me'?'meMsgs':'themMsgs');box.innerHTML=side(v);box.scrollTop=box.scrollHeight}
+}
+
+// 點訊息可重新唸一次（用該側的語言）
+for(const v of ['me','them'])$(v==='me'?'meMsgs':'themMsgs').addEventListener('click',e=>{
+  const b=e.target.closest('.b');if(!b)return;const m=log[+b.dataset.i];if(!m)return;
+  const own=m.who===v;speak(own?m.original:m.translation,LANGS[v==='me'?S.my:S.their].tts);
+});
+
+// ---------- 設定面板 ----------
+function fillSelect(sel,keys,val){sel.innerHTML=keys.map(k=>'<option value="'+k+'">'+esc(LANGS[k].label)+'</option>').join('');sel.value=val}
+function langNote(){
+  const my=$('myLang').value,th=$('theirLang').value;
+  $('langNote').textContent= my===th?'兩邊語言相同，不需要翻譯。'
+    : th==='nan'?'對方說台語：會翻成華語給你看；你的話會以台語漢字顯示給對方，但手機沒有台語語音，不會唸出來。'
+    : my==='zh'?'你可以華語、台語、英文混著講，會整句理解後再翻給對方。':'';
+}
+function openSettings(){
+  $('key').value=S.key;fillSelect($('myLang'),MY_CHOICES,S.my);fillSelect($('theirLang'),Object.keys(LANGS),S.their);
+  $('face').checked=S.face;$('speakThem').checked=S.speakThem;$('speakMe').checked=S.speakMe;$('natural').checked=S.natural;
+  $('sens').value=S.sens;$('model').value=S.model;langNote();$('sheet').classList.add('open');
+}
+function closeSettings(){
+  Object.assign(S,{key:$('key').value.trim(),my:$('myLang').value,their:$('theirLang').value,face:$('face').checked,
+    speakThem:$('speakThem').checked,speakMe:$('speakMe').checked,natural:$('natural').checked,sens:$('sens').value,model:$('model').value.trim()});
+  modelIdx=0;thinkIdx=0;save('tt.settings',S);$('sheet').classList.remove('open');applyUI();unlockAudioOutput();
+  if(!S.key)toast('請先填入 Gemini API Key');
+}
+$('setBtn').onclick=openSettings;$('doneBtn').onclick=closeSettings;
+$('myLang').onchange=$('theirLang').onchange=langNote;
+$('swapBtn').onclick=()=>{const a=$('myLang').value,b=$('theirLang').value;if(!MY_CHOICES.includes(b)){toast('台語只能設為對方的語言');return}
+  fillSelect($('theirLang'),Object.keys(LANGS),a);$('myLang').value=b;langNote()};
+$('clearBtn').onclick=()=>{log=[];save('tt.log',log);render();toast('已清除對話紀錄')};
+$('modeBtn').onclick=()=>{S.mode=S.mode==='auto'?'hold':'auto';save('tt.settings',S);if(S.mode==='hold')stopListening();applyUI();
+  toast(S.mode==='auto'?'自動偵測：開始聆聽後，誰說話就翻給另一方':'按住說話：吵雜環境最準確')};
+
+// ---------- 音訊 ----------
+let pressed=null,ctx=null,stream=null,ring=[],ringDur=0,hold=null,listening=false,ttsBusy=false;
+let seg={on:false,chunks:[],dur:0,sil:0};
+
+async function ensureMic(){
+  if(ctx&&ctx.state!=='closed'){if(ctx.state==='suspended')await ctx.resume();return true}
+  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){openSettings();$('secureWarn').hidden=false;return false}
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const src=ctx.createMediaStreamSource(stream);
+  const proc=ctx.createScriptProcessor(4096,1,1);
+  const mute=ctx.createGain();mute.gain.value=0;
+  proc.onaudioprocess=e=>onBlock(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+  if(ctx.state==='suspended')await ctx.resume();
+  return true;
+}
+
+function onBlock(b){
+  const sr=ctx.sampleRate,dur=b.length/sr;
+  ring.push(b);ringDur+=dur;while(ringDur-ring[0].length/sr>PRE_ROLL){ringDur-=ring[0].length/sr;ring.shift()}
+  if(hold){hold.chunks.push(b);hold.dur+=dur;if(hold.dur>=HOLD_MAX)endHold(true);return}
+  if(!listening||ttsBusy){if(seg.on)seg={on:false,chunks:[],dur:0,sil:0};return}
+  let sum=0;for(let i=0;i<b.length;i++)sum+=b[i]*b[i];
+  const loud=Math.sqrt(sum/b.length)>=SENS[S.sens];
+  if(loud){
+    if(!seg.on){seg={on:true,chunks:ring.slice(0,-1),dur:ringDur-dur,sil:0};setStatus('聽到聲音…','rec')}
+    seg.sil=0;seg.chunks.push(b);seg.dur+=dur;
+  }else if(seg.on){seg.chunks.push(b);seg.dur+=dur;seg.sil+=dur}
+  if(seg.on&&(seg.sil>=SILENCE_END||seg.dur>=MAX_SEG)){
+    const voiced=seg.dur-seg.sil,chunks=seg.chunks;seg={on:false,chunks:[],dur:0,sil:0};
+    if(voiced>=MIN_SPEECH)enqueue({chunks,sr,who:null});
+    if(!busy)setStatus('聆聽中','listen');
+  }
+}
+
+async function startHold(who,btn){
+  if(!S.key){openSettings();toast('請先填入 Gemini API Key');return}
+  unlockAudioOutput();
+  try{await ensureMic()}catch(e){toast('無法使用麥克風：'+(e.message||e));return}
+  if(!ctx)return;
+  if(pressed!==btn){toast('麥克風已開啟，請按住按鈕說話');return} // 第一次授權時手指可能已放開
+  if(ttsBusy)speechSynthesis.cancel();
+  hold={who,btn,chunks:ring.slice(),dur:ringDur};btn.classList.add('on');setStatus(who==='me'?'錄音中（我）':'錄音中（對方）','rec');
+  navigator.vibrate?.(15);
+}
+function endHold(force){
+  if(!hold)return;const h=hold;
+  const finish=()=>{hold=null;h.btn.classList.remove('on');
+    if(h.dur-PRE_ROLL<0.4){setStatus(busy?'翻譯中…':'準備就緒',busy?'busy':'');toast('請按住按鈕說話，說完再放開');return}
+    enqueue({chunks:h.chunks,sr:ctx.sampleRate,who:h.who})};
+  if(force)finish();else setTimeout(finish,HOLD_TAIL); // 放開後多錄一小段，避免句尾被切掉
+}
+for(const [id,who] of [['meBtn','me'],['themBtn','them']]){
+  const btn=$(id);
+  btn.addEventListener('pointerdown',e=>{e.preventDefault();pressed=btn;try{btn.setPointerCapture(e.pointerId)}catch(_){}startHold(who,btn)});
+  for(const ev of ['pointerup','pointercancel','lostpointercapture'])btn.addEventListener(ev,()=>{if(pressed===btn)pressed=null;if(hold&&hold.btn===btn)endHold(false)});
+  btn.addEventListener('contextmenu',e=>e.preventDefault());
+}
+
+async function startListening(){
+  if(!S.key){openSettings();return}
+  unlockAudioOutput();
+  try{await ensureMic()}catch(e){toast('無法使用麥克風：'+(e.message||e));return}
+  if(!ctx)return;listening=true;setStatus('聆聽中','listen');keepAwake();applyUI();
+}
+function stopListening(){listening=false;seg={on:false,chunks:[],dur:0,sil:0};if(!busy)setStatus('準備就緒');applyUI()}
+$('listenBtn').onclick=()=>listening?stopListening():startListening();
+
+// ---------- WAV ----------
+function toWavB64(chunks,sr){
+  let n=0;for(const c of chunks)n+=c.length;const all=new Float32Array(n);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
+  const ratio=sr/16000,len=Math.floor(n/ratio),pcm=new Int16Array(len);
+  for(let i=0;i<len;i++){const s=Math.floor(i*ratio),e=Math.min(n,Math.floor((i+1)*ratio));let a=0;for(let j=s;j<e;j++)a+=all[j];
+    const v=Math.max(-1,Math.min(1,a/Math.max(1,e-s)));pcm[i]=v<0?v*32768:v*32767}
+  const buf=new ArrayBuffer(44+pcm.length*2),dv=new DataView(buf);
+  const w=(p,s)=>{for(let i=0;i<s.length;i++)dv.setUint8(p+i,s.charCodeAt(i))};
+  w(0,'RIFF');dv.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);
+  dv.setUint16(22,1,true);dv.setUint32(24,16000,true);dv.setUint32(28,32000,true);dv.setUint16(32,2,true);dv.setUint16(34,16,true);
+  w(36,'data');dv.setUint32(40,pcm.length*2,true);new Int16Array(buf,44).set(pcm);
+  const u8=new Uint8Array(buf);let bin='';for(let i=0;i<u8.length;i+=0x8000)bin+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));
+  return btoa(bin);
+}
+
+// ---------- Gemini ----------
+function buildPrompt(who){
+  const M=LANGS[S.my],T=LANGS[S.their];
+  let p='你是旅遊時的隨身口譯員，協助「我」和「對方」面對面交談。我說話的方式：'+M.speech+'。對方說話的方式：'+T.speech+'。';
+  if(who==='me')p+='這段音訊是「我」在說話。請把我的話（不論混用了哪幾種語言）整體理解後，翻譯成'+T.name+'，譯文會直接給對方看或唸給對方聽。speaker 填 "me"。';
+  else if(who==='them')p+='這段音訊是「對方」在說話。請翻譯成'+M.name+'給我看。speaker 填 "them"。';
+  else p+='請依說話的語言與方式判斷是誰在說：符合「我」的說話方式 → speaker 填 "me"，翻譯成'+T.name+'；符合「對方」的說話方式 → speaker 填 "them"，翻譯成'+M.name+'。';
+  p+=(S.natural?STYLE_NATURAL:STYLE_FULL);
+  if(TW.includes(S.my)||TW.includes(S.their))p+=TAIWAN;
+  p+='輸出 JSON：original 是說話者原話的逐字稿（用說話者的語言書寫；台語寫不出漢字時可用華語大意），translation 是譯文，只譯內容、不加解釋或引號。'
+   +'若音訊只有雜音、音樂、遠處旁人的聊天，或聽不出內容，speaker 填 "none"，original 與 translation 留空；不要臆測或補完聽不清楚的內容。';
+  return p;
+}
+const SCHEMA={type:'OBJECT',properties:{speaker:{type:'STRING',enum:['me','them','none']},original:{type:'STRING'},translation:{type:'STRING'}},required:['speaker','original','translation']};
+
+async function callGemini(prompt,b64){
+  const models=S.model?[S.model,...MODELS.filter(m=>m!==S.model)]:MODELS;
+  while(true){
+    if(modelIdx>=models.length)throw new Error('找不到可用的 Gemini 模型，請在設定的「進階」指定模型名稱');
+    const lvl=THINK[thinkIdx];
+    const gc={temperature:0.2,responseMimeType:'application/json',responseSchema:SCHEMA};
+    if(lvl)gc.thinkingConfig={thinkingLevel:lvl};
+    const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),25000);
+    let r;
+    try{
+      r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(models[modelIdx])+':generateContent',{
+        method:'POST',signal:ac.signal,headers:{'Content-Type':'application/json','x-goog-api-key':S.key},
+        body:JSON.stringify({systemInstruction:{parts:[{text:prompt}]},
+          contents:[{role:'user',parts:[{inlineData:{mimeType:'audio/wav',data:b64}},{text:'請處理這段音訊。'}]}],generationConfig:gc})});
+    }catch(e){throw new Error(e.name==='AbortError'?'連線逾時，請檢查網路':'網路連線失敗，請檢查網路')}
+    finally{clearTimeout(timer)}
+    if(r.ok){
+      const d=await r.json();
+      const txt=(d.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
+      try{return JSON.parse(txt)}catch(e){return {speaker:'none',original:'',translation:txt.trim()}}
+    }
+    let msg='';try{msg=(await r.json()).error?.message||''}catch(e){}
+    if(r.status===404||/no longer available|not found/i.test(msg)){modelIdx++;continue}
+    if(r.status===400&&/thinking/i.test(msg)&&thinkIdx<THINK.length-1){thinkIdx++;continue}
+    if(r.status===400&&/API key/i.test(msg)||r.status===401||r.status===403)throw new Error('API Key 無效或沒有權限，請到設定檢查');
+    if(r.status===429)throw new Error('已達 Gemini 用量上限，請稍候再試');
+    if(r.status>=500)throw new Error('Gemini 服務暫時異常，請再說一次');
+    throw new Error(msg.slice(0,120)||('錯誤 '+r.status));
+  }
+}
+
+// ---------- 翻譯佇列（依序處理，積壓時丟最舊的） ----------
+const jobs=[];let busy=false;
+function enqueue(j){if(jobs.length>=3)jobs.shift();jobs.push(j);pump()}
+async function pump(){
+  if(busy)return;busy=true;
+  while(jobs.length){
+    const j=jobs.shift();setStatus('翻譯中…','busy');
+    try{
+      const res=await callGemini(buildPrompt(j.who),toWavB64(j.chunks,j.sr));
+      const who=j.who||res.speaker;
+      if(!res.translation||who==='none'||!who){if(j.who)toast('沒聽清楚，請再說一次');continue}
+      const m={who,original:(res.original||'').trim(),translation:res.translation.trim(),t:Date.now()};
+      log.push(m);if(log.length>200)log=log.slice(-200);save('tt.log',log);render();
+      if(who==='me'&&S.speakThem)await speak(m.translation,LANGS[S.their].tts);
+      else if(who==='them'&&S.speakMe)await speak(m.translation,LANGS[S.my].tts);
+    }catch(e){toast(e.message||String(e),4000)}
+  }
+  busy=false;setStatus(listening?'聆聽中':'準備就緒',listening?'listen':'');
+}
+
+// ---------- 語音播放 ----------
+let voices=[];const loadVoices=()=>{voices=window.speechSynthesis?.getVoices()||[]};
+if(window.speechSynthesis){loadVoices();speechSynthesis.onvoiceschanged=loadVoices}
+function pickVoice(code){
+  const n=s=>s.replace('_','-').toLowerCase(),c=n(code),base=c.split('-')[0];
+  return voices.find(v=>n(v.lang)===c)||(base==='zh'?null:voices.find(v=>n(v.lang).startsWith(base+'-')))||null;
+}
+function speak(text,code){
+  if(!text||!code||!window.speechSynthesis)return Promise.resolve();
+  return new Promise(res=>{
+    const u=new SpeechSynthesisUtterance(text);u.lang=code;const v=pickVoice(code);if(v)u.voice=v;u.rate=1.05;
+    let done=false;const end=()=>{if(done)return;done=true;setTimeout(()=>{ttsBusy=false;res()},300)}; // 唸完稍等再收音，避免自己的語音被當成說話
+    u.onend=end;u.onerror=end;setTimeout(end,Math.max(4000,text.length*350));
+    ttsBusy=true;speechSynthesis.cancel();speechSynthesis.speak(u);
+  });
+}
+let unlocked=false;
+function unlockAudioOutput(){ // iPhone 必須在使用者觸控時先「解鎖」語音播放
+  if(unlocked||!window.speechSynthesis)return;unlocked=true;
+  try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}catch(e){}
+}
+
+// ---------- 螢幕常亮 ----------
+let wake=null;
+async function keepAwake(){try{if('wakeLock' in navigator&&!wake){wake=await navigator.wakeLock.request('screen');wake.addEventListener('release',()=>wake=null)}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){keepAwake();if(ctx?.state==='suspended')ctx.resume()}});
+document.addEventListener('pointerdown',keepAwake,{once:true});
+
+// ---------- 主畫面圖示（加到主畫面用） ----------
+try{
+  const c=document.createElement('canvas');c.width=c.height=180;const g=c.getContext('2d');
+  g.fillStyle='#0f2a33';g.fillRect(0,0,180,180);g.fillStyle='#ff6b4a';g.beginPath();g.arc(70,78,40,0,7);g.fill();
+  g.fillStyle='#13a89e';g.beginPath();g.arc(112,104,40,0,7);g.fill();
+  g.fillStyle='#fff';g.font='bold 40px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText('譯',90,92);
+  const png=c.toDataURL('image/png');$('touchIcon').href=png;
+  const man={name:'旅遊口譯',short_name:'口譯',display:'standalone',background_color:'#0f2a33',theme_color:'#0f2a33',start_url:location.href.split('#')[0],
+    icons:[{src:png,sizes:'180x180',type:'image/png'}]};
+  const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify(man)],{type:'application/manifest+json'}));document.head.appendChild(l);
+}catch(e){}
+
+applyUI();
+if(!S.key||!window.isSecureContext){openSettings();if(!window.isSecureContext)$('secureWarn').hidden=false}
+}
+</script>
+</body>
+</html>
