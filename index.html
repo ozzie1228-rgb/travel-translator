@@ -48,8 +48,8 @@ button{font:inherit;color:inherit;cursor:pointer}
   font-size:19px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:10px;
   touch-action:none;box-shadow:0 4px 14px rgba(255,107,74,.35);transition:transform .12s,background .12s}
 .half.them .talk{background:var(--accent2);box-shadow:0 4px 14px rgba(19,168,158,.35)}
-.talk.on{transform:scale(1.04);background:#e0392a}
-.half.them .talk.on{background:#0b7f77}
+.talk.on{transform:scale(1.04);background:#e0392a;box-shadow:0 0 0 calc(4px + var(--lvl,0)*22px) rgba(255,107,74,.35)}
+.half.them .talk.on{background:#0b7f77;box-shadow:0 0 0 calc(4px + var(--lvl,0)*22px) rgba(19,168,158,.35)}
 .app.auto .talk{display:none}
 .talk svg{width:24px;height:24px}
 </style>
@@ -116,6 +116,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .warn{background:#ffe9e3;color:#8a2a14;border-radius:12px;padding:10px 12px;font-size:14px;margin:8px 0}
 .panel a{color:var(--accent2)}
 details{margin-top:10px;font-size:14px}
+.diagout{margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--me);border:1px solid var(--line);white-space:pre-wrap;font-size:13px;line-height:1.6}
 </style>
 <div class="sheet" id="sheet">
   <div class="panel" role="dialog" aria-label="設定">
@@ -140,6 +141,10 @@ details{margin-top:10px;font-size:14px}
     <label class="f"><span>自動偵測模式的收音靈敏度</span>
       <select id="sens"><option value="low">低（吵雜的街頭、市場）</option><option value="mid">中</option><option value="high">高（安靜的室內）</option></select></label>
 
+    <details id="diag"><summary>診斷（收不到聲音或沒有翻譯時用）</summary>
+      <div class="acts"><button id="micTest">測試麥克風（錄 3 秒）</button><button id="apiTest">測試 API Key</button></div>
+      <div id="diagOut" class="diagout">按上面的按鈕開始測試。結果可以截圖傳給協助你的人。</div>
+    </details>
     <details><summary>進階</summary>
       <label class="f"><span>指定 Gemini 模型（留空＝自動）</span><input id="model" spellcheck="false" placeholder="例如 gemini-3.8-flash"></label>
     </details>
@@ -261,80 +266,160 @@ $('modeBtn').onclick=()=>{S.mode=S.mode==='auto'?'hold':'auto';save('tt.settings
   toast(S.mode==='auto'?'自動偵測：開始聆聽後，誰說話就翻給另一方':'按住說話：吵雜環境最準確')};
 
 // ---------- 音訊 ----------
-let pressed=null,ctx=null,stream=null,ring=[],ringDur=0,hold=null,listening=false,ttsBusy=false;
-let seg={on:false,chunks:[],dur:0,sil:0};
+// 按住說話：改用瀏覽器原生錄音（MediaRecorder），iPhone／Android 都穩定；錄完再解碼成 16kHz WAV 給 Gemini。
+// 自動偵測：仍需 Web Audio 即時判斷音量；收不到聲音時會明確提示。
+const AC=window.AudioContext||window.webkitAudioContext;
+let pressed=null,ctx=null,stream=null,srcNode=null,srcStream=null,ring=[],ringDur=0,hold=null,listening=false,ttsBusy=false;
+let blocks=0,seg={on:false,chunks:[],dur:0,sil:0},decodeCtx=null;
 
-async function ensureMic(){
-  if(ctx&&ctx.state!=='closed'){if(ctx.state==='suspended')await ctx.resume();return true}
-  if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){openSettings();$('secureWarn').hidden=false;return false}
-  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-  ctx=new (window.AudioContext||window.webkitAudioContext)();
-  const src=ctx.createMediaStreamSource(stream);
-  const proc=ctx.createScriptProcessor(4096,1,1);
-  const mute=ctx.createGain();mute.gain.value=0;
-  proc.onaudioprocess=e=>onBlock(new Float32Array(e.inputBuffer.getChannelData(0)));
-  src.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
-  if(ctx.state==='suspended')await ctx.resume();
-  return true;
+function micError(e){
+  const n=e&&e.name||'';
+  if(n==='NotAllowedError'||n==='SecurityError')return '麥克風權限被拒絕：請到手機「設定 → 瀏覽器 → 麥克風」允許此網站，再重新整理頁面';
+  if(n==='NotFoundError')return '找不到麥克風';
+  if(n==='NotReadableError'||n==='AbortError')return '麥克風被其他 App 占用（例如通話、錄音、LINE），請關閉後再試';
+  return '無法使用麥克風：'+(e&&e.message||e);
 }
+function insecure(){
+  if(window.isSecureContext&&navigator.mediaDevices?.getUserMedia)return false;
+  openSettings();$('secureWarn').hidden=false;return true;
+}
+async function getStream(){
+  if(stream&&stream.getAudioTracks().some(t=>t.readyState==='live'))return stream;
+  stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  return stream;
+}
+// iPhone：音訊引擎必須在手指按下的「當下」建立／喚醒，不能等權限視窗結束後才做
+function wakeCtxSync(){
+  try{
+    if(!ctx||ctx.state==='closed'){ctx=new AC();srcNode=null;srcStream=null}
+    if(ctx.state!=='running')ctx.resume().catch(()=>{});
+  }catch(e){}
+}
+function connectSource(st){
+  if(!ctx||srcStream===st)return;
+  try{
+    srcNode?.disconnect();
+    srcNode=ctx.createMediaStreamSource(st);srcStream=st;
+    const proc=ctx.createScriptProcessor(4096,1,1),mute=ctx.createGain();mute.gain.value=0;
+    proc.onaudioprocess=e=>onBlock(new Float32Array(e.inputBuffer.getChannelData(0)));
+    srcNode.connect(proc);proc.connect(mute);mute.connect(ctx.destination);
+  }catch(e){}
+}
+function rms(b){let s=0;for(let i=0;i<b.length;i++)s+=b[i]*b[i];return Math.sqrt(s/b.length)}
 
 function onBlock(b){
-  const sr=ctx.sampleRate,dur=b.length/sr;
-  ring.push(b);ringDur+=dur;while(ringDur-ring[0].length/sr>PRE_ROLL){ringDur-=ring[0].length/sr;ring.shift()}
-  if(hold){hold.chunks.push(b);hold.dur+=dur;if(hold.dur>=HOLD_MAX)endHold(true);return}
-  if(!listening||ttsBusy){if(seg.on)seg={on:false,chunks:[],dur:0,sil:0};return}
-  let sum=0;for(let i=0;i<b.length;i++)sum+=b[i]*b[i];
-  const loud=Math.sqrt(sum/b.length)>=SENS[S.sens];
-  if(loud){
+  blocks++;
+  const sr=ctx.sampleRate,dur=b.length/sr,lvl=rms(b);
+  if(hold){hold.btn.style.setProperty('--lvl',Math.min(1,lvl*12).toFixed(2));hold.peak=Math.max(hold.peak,lvl);return}
+  ring.push(b);ringDur+=dur;while(ring.length>1&&ringDur-ring[0].length/sr>PRE_ROLL){ringDur-=ring[0].length/sr;ring.shift()}
+  if(!listening||ttsBusy){if(seg.on){seg={on:false,chunks:[],dur:0,sil:0};if(listening)setStatus('播放譯文…','busy')}return}
+  if(lvl>=SENS[S.sens]){
     if(!seg.on){seg={on:true,chunks:ring.slice(0,-1),dur:ringDur-dur,sil:0};setStatus('聽到聲音…','rec')}
     seg.sil=0;seg.chunks.push(b);seg.dur+=dur;
   }else if(seg.on){seg.chunks.push(b);seg.dur+=dur;seg.sil+=dur}
   if(seg.on&&(seg.sil>=SILENCE_END||seg.dur>=MAX_SEG)){
     const voiced=seg.dur-seg.sil,chunks=seg.chunks;seg={on:false,chunks:[],dur:0,sil:0};
-    if(voiced>=MIN_SPEECH)enqueue({chunks,sr,who:null});
+    if(voiced>=MIN_SPEECH)enqueue({pcm:downsample(concat(chunks),sr),who:null});
     if(!busy)setStatus('聆聽中','listen');
   }
 }
 
+function pickMime(){
+  if(!window.MediaRecorder)return null;
+  for(const t of ['audio/webm;codecs=opus','audio/mp4','audio/webm','audio/ogg;codecs=opus','audio/aac'])
+    if(MediaRecorder.isTypeSupported?.(t))return t;
+  return '';
+}
+function startRecorder(st){
+  const mime=pickMime();if(mime===null)throw new Error('這個瀏覽器不支援錄音，請改用 Safari（iPhone）或 Chrome（Android）');
+  const mr=new MediaRecorder(st,mime?{mimeType:mime}:undefined),parts=[];
+  mr.ondataavailable=e=>{if(e.data&&e.data.size)parts.push(e.data)};
+  mr.start();return {mr,parts};
+}
+function stopRecorder(r){
+  return new Promise(res=>{
+    r.mr.onstop=()=>res(new Blob(r.parts,{type:r.mr.mimeType||(r.parts[0]&&r.parts[0].type)||''}));
+    try{r.mr.state!=='inactive'?r.mr.stop():res(new Blob(r.parts))}catch(e){res(new Blob(r.parts))}
+  });
+}
+async function decodeBlob(blob){ // 回傳 {pcm:16kHz 單聲道, sec, peak}
+  if(!blob.size)throw new Error('沒有錄到任何資料（錄音檔是空的）');
+  const buf=await blob.arrayBuffer();
+  decodeCtx=decodeCtx||ctx||new AC();
+  const ab=await new Promise((res,rej)=>{const p=decodeCtx.decodeAudioData(buf,res,rej);if(p&&p.catch)p.catch(rej)});
+  const n=ab.length,mono=new Float32Array(n);
+  for(let c=0;c<ab.numberOfChannels;c++){const d=ab.getChannelData(c);for(let i=0;i<n;i++)mono[i]+=d[i]/ab.numberOfChannels}
+  let peak=0;for(let i=0;i<n;i++){const a=Math.abs(mono[i]);if(a>peak)peak=a}
+  return {pcm:downsample(mono,ab.sampleRate),sec:n/ab.sampleRate,peak};
+}
+
 async function startHold(who,btn){
   if(!S.key){openSettings();toast('請先填入 Gemini API Key');return}
-  unlockAudioOutput();
-  try{await ensureMic()}catch(e){toast('無法使用麥克風：'+(e.message||e));return}
-  if(!ctx)return;
+  if(insecure())return;
+  wakeCtxSync();unlockAudioOutput();
+  let st;try{st=await getStream()}catch(e){toast(micError(e),6000);return}
   if(pressed!==btn){toast('麥克風已開啟，請按住按鈕說話');return} // 第一次授權時手指可能已放開
   if(ttsBusy)speechSynthesis.cancel();
-  hold={who,btn,chunks:ring.slice(),dur:ringDur};btn.classList.add('on');setStatus(who==='me'?'錄音中（我）':'錄音中（對方）','rec');
-  navigator.vibrate?.(15);
+  let r;try{r=startRecorder(st)}catch(e){toast(e.message,6000);return}
+  connectSource(st);
+  hold={who,btn,rec:r,t0:performance.now(),peak:0,timer:setTimeout(()=>endHold(),HOLD_MAX*1000)};
+  btn.classList.add('on');setStatus(who==='me'?'錄音中（我）…':'錄音中（對方）…','rec');navigator.vibrate?.(15);
 }
-function endHold(force){
-  if(!hold)return;const h=hold;
-  const finish=()=>{hold=null;h.btn.classList.remove('on');
-    if(h.dur-PRE_ROLL<0.4){setStatus(busy?'翻譯中…':'準備就緒',busy?'busy':'');toast('請按住按鈕說話，說完再放開');return}
-    enqueue({chunks:h.chunks,sr:ctx.sampleRate,who:h.who})};
-  if(force)finish();else setTimeout(finish,HOLD_TAIL); // 放開後多錄一小段，避免句尾被切掉
+function endHold(){
+  if(!hold||hold.ending)return;const h=hold;h.ending=true;clearTimeout(h.timer);
+  setTimeout(async()=>{ // 放開後多錄一小段，避免句尾被切掉
+    const blob=await stopRecorder(h.rec);hold=null;h.btn.classList.remove('on');h.btn.style.removeProperty('--lvl');
+    const held=(performance.now()-h.t0)/1000;
+    if(held<0.6){setStatus(busy?'翻譯中…':'準備就緒',busy?'busy':'');toast('請按住按鈕說話，說完再放開');return}
+    setStatus('處理錄音…','busy');
+    try{
+      const a=await decodeBlob(blob);
+      if(a.peak<0.003){toast('錄到的聲音是「無聲」：請確認沒有其他 App 正在用麥克風、沒有接藍牙耳機，或到設定的「診斷」測試麥克風',7000);
+        setStatus(busy?'翻譯中…':'準備就緒',busy?'busy':'');return}
+      enqueue({pcm:a.pcm,who:h.who});
+    }catch(e){toast('無法讀取錄音：'+(e.message||e)+'（格式 '+(blob.type||'未知')+'）',7000);setStatus('準備就緒')}
+  },HOLD_TAIL);
 }
+// 觸控裝置用 touch 事件並阻止預設行為：避免 iPhone 長按手勢（放大鏡、選字）中途打斷錄音
 for(const [id,who] of [['meBtn','me'],['themBtn','them']]){
   const btn=$(id);
-  btn.addEventListener('pointerdown',e=>{e.preventDefault();pressed=btn;try{btn.setPointerCapture(e.pointerId)}catch(_){}startHold(who,btn)});
-  for(const ev of ['pointerup','pointercancel','lostpointercapture'])btn.addEventListener(ev,()=>{if(pressed===btn)pressed=null;if(hold&&hold.btn===btn)endHold(false)});
+  const down=e=>{e.preventDefault();if(pressed===btn)return;pressed=btn;startHold(who,btn)};
+  const up=e=>{e.preventDefault();if(pressed===btn)pressed=null;if(hold&&hold.btn===btn)endHold()};
+  if('ontouchstart' in window){
+    btn.addEventListener('touchstart',down,{passive:false});
+    btn.addEventListener('touchend',up,{passive:false});btn.addEventListener('touchcancel',up,{passive:false});
+  }else{
+    btn.addEventListener('pointerdown',e=>{try{btn.setPointerCapture(e.pointerId)}catch(_){}down(e)});
+    btn.addEventListener('pointerup',up);btn.addEventListener('pointercancel',up);
+  }
   btn.addEventListener('contextmenu',e=>e.preventDefault());
 }
 
 async function startListening(){
   if(!S.key){openSettings();return}
-  unlockAudioOutput();
-  try{await ensureMic()}catch(e){toast('無法使用麥克風：'+(e.message||e));return}
-  if(!ctx)return;listening=true;setStatus('聆聽中','listen');keepAwake();applyUI();
+  if(insecure())return;
+  wakeCtxSync();unlockAudioOutput();
+  let st;try{st=await getStream()}catch(e){toast(micError(e),6000);return}
+  connectSource(st);if(ctx.state!=='running')try{await ctx.resume()}catch(e){}
+  listening=true;setStatus('聆聽中','listen');keepAwake();applyUI();
+  const b0=blocks;
+  setTimeout(()=>{if(listening&&blocks===b0){stopListening();
+    toast('自動偵測收不到麥克風聲音（音訊狀態：'+(ctx?ctx.state:'無')+'）。這支手機請改用「按住說話」，或到設定的「診斷」測試',7000)}},2500);
 }
 function stopListening(){listening=false;seg={on:false,chunks:[],dur:0,sil:0};if(!busy)setStatus('準備就緒');applyUI()}
 $('listenBtn').onclick=()=>listening?stopListening():startListening();
 
 // ---------- WAV ----------
-function toWavB64(chunks,sr){
-  let n=0;for(const c of chunks)n+=c.length;const all=new Float32Array(n);let o=0;for(const c of chunks){all.set(c,o);o+=c.length}
-  const ratio=sr/16000,len=Math.floor(n/ratio),pcm=new Int16Array(len);
-  for(let i=0;i<len;i++){const s=Math.floor(i*ratio),e=Math.min(n,Math.floor((i+1)*ratio));let a=0;for(let j=s;j<e;j++)a+=all[j];
-    const v=Math.max(-1,Math.min(1,a/Math.max(1,e-s)));pcm[i]=v<0?v*32768:v*32767}
+function concat(chunks){let n=0;for(const c of chunks)n+=c.length;const a=new Float32Array(n);let o=0;for(const c of chunks){a.set(c,o);o+=c.length}return a}
+function downsample(all,sr){
+  if(sr===16000)return all;
+  const n=all.length,ratio=sr/16000,len=Math.floor(n/ratio),out=new Float32Array(len);
+  for(let i=0;i<len;i++){const s=Math.floor(i*ratio),e=Math.min(n,Math.max(s+1,Math.floor((i+1)*ratio)));let a=0;for(let j=s;j<e;j++)a+=all[j];out[i]=a/(e-s)}
+  return out;
+}
+function wavB64(pcm16k){
+  const pcm=new Int16Array(pcm16k.length);
+  for(let i=0;i<pcm.length;i++){const v=Math.max(-1,Math.min(1,pcm16k[i]));pcm[i]=v<0?v*32768:v*32767}
   const buf=new ArrayBuffer(44+pcm.length*2),dv=new DataView(buf);
   const w=(p,s)=>{for(let i=0;i<s.length;i++)dv.setUint8(p+i,s.charCodeAt(i))};
   w(0,'RIFF');dv.setUint32(4,36+pcm.length*2,true);w(8,'WAVE');w(12,'fmt ');dv.setUint32(16,16,true);dv.setUint16(20,1,true);
@@ -359,25 +444,27 @@ function buildPrompt(who){
 }
 const SCHEMA={type:'OBJECT',properties:{speaker:{type:'STRING',enum:['me','them','none']},original:{type:'STRING'},translation:{type:'STRING'}},required:['speaker','original','translation']};
 
-async function callGemini(prompt,b64){
+async function callGemini(prompt,b64,test){
   const models=S.model?[S.model,...MODELS.filter(m=>m!==S.model)]:MODELS;
   while(true){
     if(modelIdx>=models.length)throw new Error('找不到可用的 Gemini 模型，請在設定的「進階」指定模型名稱');
     const lvl=THINK[thinkIdx];
-    const gc={temperature:0.2,responseMimeType:'application/json',responseSchema:SCHEMA};
+    const gc=test?{temperature:0}:{temperature:0.2,responseMimeType:'application/json',responseSchema:SCHEMA};
     if(lvl)gc.thinkingConfig={thinkingLevel:lvl};
     const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),25000);
     let r;
     try{
       r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(models[modelIdx])+':generateContent',{
         method:'POST',signal:ac.signal,headers:{'Content-Type':'application/json','x-goog-api-key':S.key},
-        body:JSON.stringify({systemInstruction:{parts:[{text:prompt}]},
+        body:JSON.stringify(test?{contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:gc}:{systemInstruction:{parts:[{text:prompt}]},
           contents:[{role:'user',parts:[{inlineData:{mimeType:'audio/wav',data:b64}},{text:'請處理這段音訊。'}]}],generationConfig:gc})});
     }catch(e){throw new Error(e.name==='AbortError'?'連線逾時，請檢查網路':'網路連線失敗，請檢查網路')}
     finally{clearTimeout(timer)}
     if(r.ok){
       const d=await r.json();
       const txt=(d.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');
+      if(test)return {model:models[modelIdx],text:txt.trim()};
+      if(!txt&&d.promptFeedback?.blockReason)throw new Error('Gemini 拒絕處理這段內容（'+d.promptFeedback.blockReason+'）');
       try{return JSON.parse(txt)}catch(e){return {speaker:'none',original:'',translation:txt.trim()}}
     }
     let msg='';try{msg=(await r.json()).error?.message||''}catch(e){}
@@ -398,17 +485,48 @@ async function pump(){
   while(jobs.length){
     const j=jobs.shift();setStatus('翻譯中…','busy');
     try{
-      const res=await callGemini(buildPrompt(j.who),toWavB64(j.chunks,j.sr));
+      const res=await callGemini(buildPrompt(j.who),wavB64(j.pcm));
       const who=j.who||res.speaker;
-      if(!res.translation||who==='none'||!who){if(j.who)toast('沒聽清楚，請再說一次');continue}
+      if(!res.translation||who==='none'||!who){if(j.who)toast('Gemini 沒有聽出內容，請靠近手機、說清楚一點再試一次',4000);continue}
       const m={who,original:(res.original||'').trim(),translation:res.translation.trim(),t:Date.now()};
       log.push(m);if(log.length>200)log=log.slice(-200);save('tt.log',log);render();
       if(who==='me'&&S.speakThem)await speak(m.translation,LANGS[S.their].tts);
       else if(who==='them'&&S.speakMe)await speak(m.translation,LANGS[S.my].tts);
-    }catch(e){toast(e.message||String(e),4000)}
+    }catch(e){toast(e.message||String(e),6000)}
   }
   busy=false;setStatus(listening?'聆聽中':'準備就緒',listening?'listen':'');
 }
+
+// ---------- 診斷 ----------
+function diag(lines){$('diagOut').textContent=lines.join('\n')}
+function envLines(){
+  return ['網址安全（https）：'+(window.isSecureContext?'✅':'❌ 需用 https 開啟'),
+    '錄音功能：'+(window.MediaRecorder?'✅ 支援，格式 '+(pickMime()||'預設'):'❌ 不支援'),
+    '瀏覽器：'+navigator.userAgent.replace(/^Mozilla\/5\.0 /,'').slice(0,90)];
+}
+$('micTest').onclick=async()=>{
+  const L=envLines();L.push('','錄音中，請說幾句話（3 秒）…');diag(L);
+  wakeCtxSync();
+  let st;try{st=await getStream()}catch(e){L.push('❌ '+micError(e));diag(L);return}
+  const tr=st.getAudioTracks()[0];L.push('麥克風：'+(tr?tr.label||'（未命名）':'無')+'，狀態 '+(tr?tr.readyState:'-')+(tr&&tr.muted?'（被系統靜音）':''));diag(L);
+  let r;try{r=startRecorder(st)}catch(e){L.push('❌ '+e.message);diag(L);return}
+  await new Promise(x=>setTimeout(x,3000));const blob=await stopRecorder(r);
+  L[L.length-2]='錄音完成：'+(blob.size/1024).toFixed(1)+' KB，格式 '+(blob.type||'未知');
+  try{
+    const a=await decodeBlob(blob),pct=Math.round(a.peak*100);
+    L.push('解碼成功：'+a.sec.toFixed(1)+' 秒，最大音量 '+pct+'%');
+    L.push(a.peak<0.003?'❌ 錄到的是無聲：麥克風可能被其他 App 占用、被系統靜音，或連著藍牙耳機':pct<5?'⚠️ 音量很小，請靠近手機說話':'✅ 麥克風正常');
+    const au=new Audio(URL.createObjectURL(blob));au.play().then(()=>L.push('（正在播放剛剛的錄音）')).catch(()=>{}).finally(()=>diag(L));
+  }catch(e){L.push('❌ 無法解碼錄音：'+(e.message||e))}
+  diag(L);
+};
+$('apiTest').onclick=async()=>{
+  const key=$('key').value.trim();if(!key){diag(['❌ 請先填入 API Key']);return}
+  const old=S.key;S.key=key;diag(['測試中…']);
+  try{const r=await callGemini('請只回覆兩個字母：OK','',true);diag(['✅ API Key 可用','模型：'+r.model,'回覆：'+r.text])}
+  catch(e){diag(['❌ '+(e.message||e)])}
+  finally{S.key=old}
+};
 
 // ---------- 語音播放 ----------
 let voices=[];const loadVoices=()=>{voices=window.speechSynthesis?.getVoices()||[]};
@@ -422,8 +540,8 @@ function speak(text,code){
   return new Promise(res=>{
     const u=new SpeechSynthesisUtterance(text);u.lang=code;const v=pickVoice(code);if(v)u.voice=v;u.rate=1.05;
     let done=false;const end=()=>{if(done)return;done=true;setTimeout(()=>{ttsBusy=false;res()},300)}; // 唸完稍等再收音，避免自己的語音被當成說話
-    u.onend=end;u.onerror=end;setTimeout(end,Math.max(4000,text.length*350));
-    ttsBusy=true;speechSynthesis.cancel();speechSynthesis.speak(u);
+    u.onend=end;u.onerror=end;setTimeout(end,Math.max(3000,text.length*200)); // 有些手機不會回報唸完，設上限
+    ttsBusy=true;setStatus('播放譯文…','busy');speechSynthesis.cancel();speechSynthesis.speak(u);
   });
 }
 let unlocked=false;
@@ -450,6 +568,7 @@ try{
   const l=document.createElement('link');l.rel='manifest';l.href=URL.createObjectURL(new Blob([JSON.stringify(man)],{type:'application/manifest+json'}));document.head.appendChild(l);
 }catch(e){}
 
+window.__tt={state:()=>({listening,ttsBusy,busy,jobs:jobs.length,blocks,seg:seg.on,segDur:+seg.dur.toFixed(2),hold:!!hold,ctx:ctx&&ctx.state})}; // 除錯用
 applyUI();
 if(!S.key||!window.isSecureContext){openSettings();if(!window.isSecureContext)$('secureWarn').hidden=false}
 }
