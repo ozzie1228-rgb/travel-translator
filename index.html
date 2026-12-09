@@ -103,6 +103,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 .panel p.hint{margin:0 0 14px;color:var(--muted);font-size:14px}
 .f{display:block;margin:12px 0}
 .f>span{display:block;font-size:14px;color:var(--muted);margin-bottom:4px}
+.f textarea{width:100%;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:16px var(--font);background:var(--me);color:var(--ink);resize:vertical}
 .f input,.f select{width:100%;height:46px;border:1px solid var(--line);border-radius:12px;padding:0 12px;font:16px var(--font);
   background:var(--me);color:var(--ink)}
 .row{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:end}
@@ -141,6 +142,10 @@ details{margin-top:10px;font-size:14px}
     <label class="f"><span>自動偵測模式的收音靈敏度</span>
       <select id="sens"><option value="low">低（吵雜的街頭、市場）</option><option value="mid">中</option><option value="high">高（安靜的室內）</option></select></label>
 
+    <label class="f"><span>情境（選填）：讓翻譯先掌握場合，例如「在京都的藥妝店買藥，我對花生過敏」</span>
+      <input id="topic" spellcheck="false" placeholder="例如：大阪住飯店、和計程車司機確認地址"></label>
+    <label class="f"><span>專有名詞（選填，一行一個；用「=」指定譯法，只寫一個詞＝照原樣使用）</span>
+      <textarea id="glossary" rows="4" spellcheck="false" placeholder="例如：&#10;花生過敏 = ピーナッツアレルギー&#10;一蘭&#10;心齋橋 = 心斎橋"></textarea></label>
     <details id="diag"><summary>診斷（收不到聲音或沒有翻譯時用）</summary>
       <div class="acts"><button id="micTest">測試麥克風（錄 3 秒）</button><button id="apiTest">測試 API Key</button></div>
       <div id="diagOut" class="diagout">按上面的按鈕開始測試。結果可以截圖傳給協助你的人。</div>
@@ -175,9 +180,60 @@ const LANGS={
 const MY_CHOICES=Object.keys(LANGS).filter(k=>k!=='nan'); // 台語沒有通行字幕，講台語的人選「中文」即可
 const TW=['zh','nan'];
 
-const STYLE_NATURAL='採用「口語意譯」而非逐字翻譯：先理解整句的意思，再用目標語言自然、順口的說法表達，不必照原文字序一一對應。意思要完整保留，不要刻意刪減或摘要；只省略沒有資訊的語助詞、口頭禪、重複與說到一半的自我修正。數字、價錢、時間、地名、人名務必正確保留。';
-const STYLE_FULL='請逐句完整、忠實地翻譯，盡量貼近原文用字，只去掉明顯的口頭禪。數字、價錢、時間、地名、人名務必正確保留。';
-const TAIWAN='【台灣語境】華語、台語、英文常在同一句裡混用，這是正常說話方式，不是雜訊。台語詞彙與俗語請依實際語意理解並譯出意思，不要照字面直譯，例如「歹勢」＝不好意思、「無要緊」＝沒關係、「按怎」＝怎麼了／怎麼做、「足讚」＝很棒、「這偌濟錢」＝這多少錢。寫中文時一律用繁體字、台灣慣用詞與全形標點，避免中國大陸用語。';
+// 給 Gemini 的指示用中性英文撰寫，最後再用「目標語言本身」強調輸出語言，
+// 避免指示是中文時，模型把中文語音照抄成中文（例如我方日文、對方中文時出現中文）
+const LANG_EN={zh:'Traditional Chinese as used in Taiwan (繁體中文)',nan:'Taiwanese Hokkien (台語)',en:'English',ja:'Japanese (日本語)',
+  ko:'Korean (한국어)',th:'Thai (ภาษาไทย)',vi:'Vietnamese (tiếng Việt)',fr:'French (français)',de:'German (Deutsch)',es:'Spanish (español)',it:'Italian (italiano)'};
+const SPEECH_EN={zh:'Taiwan Mandarin, often mixed with Taiwanese Hokkien words or whole sentences and with English words',
+  nan:'Taiwanese Hokkien, often mixed with Mandarin and with loanwords from Japanese and English'};
+const OUTPUT_RULE={zh:'譯文只能用繁體中文（台灣用語）書寫，不可夾雜其他語言的句子。',nan:'請用常見的台語漢字書寫譯文。',
+  en:'Write the translation in English only.',ja:'訳文は必ず日本語だけで出力してください。中国語や他の言語で出力してはいけません。',
+  ko:'번역문은 반드시 한국어로만 출력하세요. 다른 언어로 출력하면 안 됩니다.',th:'เขียนคำแปลเป็นภาษาไทยเท่านั้น',
+  vi:'Chỉ viết bản dịch bằng tiếng Việt.',fr:'Écris la traduction uniquement en français.',de:'Schreibe die Übersetzung ausschließlich auf Deutsch.',
+  es:'Escribe la traducción únicamente en español.',it:'Scrivi la traduzione esclusivamente in italiano.'};
+const STYLE_NATURAL='Interpret naturally rather than word for word: understand the whole utterance first, then say it the way a native speaker of the target language would. Keep the full meaning — do not summarize or drop content; only omit fillers, repetitions and false starts.';
+const STYLE_FULL='Translate faithfully sentence by sentence, staying close to the original wording; only drop obvious fillers.';
+const PRO_RULES='Work like a professional interpreter:\n1. First infer the situation and context (travel, shop, restaurant, hotel, transport, medical, business…) from the trip context, the glossary and the recent conversation, and translate every word with the meaning it has there.\n2. Proper nouns — people, places, stations, shops, dishes, products, organizations — must be accurate. Use the established local name in the target language when one exists; if you are not sure of it, keep the original name instead of inventing one. Never guess or change a name.\n3. Numbers, prices, currencies, times, dates, addresses and quantities must be exact.\n4. Allergies, medicines, health and safety information must be translated precisely and completely.\n5. If part of the audio is unclear, translate only what was clearly said; do not fill gaps with guesses.';
+const TAIWAN_UNDERSTAND='Speakers from Taiwan often mix Mandarin, Taiwanese Hokkien and English in one sentence; this is normal speech, not noise. Understand Taiwanese words and idioms by their actual meaning, not literally (e.g. 歹勢 = sorry / excuse me, 無要緊 = no problem, 按怎 = what\'s wrong / how, 足讚 = great, 這偌濟錢 = how much is this).';
+const ZH_WRITING='When writing Chinese, use Traditional characters, Taiwan terminology and full-width punctuation, never Mainland China usage.';
+const langEn=c=>LANG_EN[c]||c, speechEn=c=>SPEECH_EN[c]||LANG_EN[c]||c;
+function glossaryLines(){return String(S.glossary||'').split('\n').map(l=>l.trim().replace(/^[-•*]\s*/,'')).filter(l=>l&&!l.startsWith('#')).slice(0,80).map(l=>l.slice(0,200))}
+function contextBlock(withHistory){
+  const out=[],g=glossaryLines();
+  if(S.topic&&S.topic.trim())out.push('Trip / conversation context: '+S.topic.trim().slice(0,500));
+  if(g.length)out.push('Glossary — whenever one of these terms appears, use exactly the rendering given here for the target language (a line with a single term means: keep that term unchanged):\n'+g.map(x=>'- '+x).join('\n'));
+  if(withHistory){const h=log.slice(-4);if(h.length)out.push('Recent conversation (for context and consistent terminology only — do not translate or repeat it):\n'+h.map(m=>'- '+(m.who==='me'?'Me':'Them')+': '+m.original.slice(0,200)+' → '+m.translation.slice(0,200)).join('\n'))}
+  return out.join('\n\n');
+}
+
+// ---------- 輸出語言檢查 ----------
+const STOP={en:'the and is are to of you we it that this for with have not can will what be your they there',
+  es:'el la los las que y es en un una por para con no se lo está qué del al pero como muy',
+  fr:"le la les des et est un une que pas pour avec vous nous je ce c'est il du au mais sont dans qui",
+  de:'der die das und ist nicht ich sie wir ein eine zu mit auf für es den dem sind auch aber wie noch',
+  it:'il lo la i gli le di che e è un una per non con si del della sono questo anche ma come molto'};
+for(const k in STOP)STOP[k]=new Set(STOP[k].split(' '));
+function textMatchesLang(text,code){ // true＝是目標語言；false＝明顯不是；null＝無法判斷
+  const t=String(text||'').trim();let han=0,kana=0,hangul=0,thai=0,latin=0;
+  for(const ch of t){const o=ch.codePointAt(0);
+    if((o>=0x3040&&o<=0x30FF)||(o>=0x31F0&&o<=0x31FF)||(o>=0xFF66&&o<=0xFF9F))kana++;
+    else if((o>=0xAC00&&o<=0xD7AF)||(o>=0x1100&&o<=0x11FF)||(o>=0x3130&&o<=0x318F))hangul++;
+    else if((o>=0x4E00&&o<=0x9FFF)||(o>=0x3400&&o<=0x4DBF)||(o>=0xF900&&o<=0xFAFF))han++;
+    else if(o>=0x0E00&&o<=0x0E7F)thai++;
+    else if(/\p{L}/u.test(ch)&&o<0x0250||(o>=0x1E00&&o<=0x1EFF))latin++;}
+  const total=han+kana+hangul+thai+latin;if(total<3)return null;
+  if(code==='ja'){if(hangul+thai>total*.3||latin>total*.8)return false;if(kana>0)return true;return han>=6?false:null}
+  if(code==='zh'||code==='nan'){if(kana>=2||hangul>=2||thai>=2)return false;if(han>0)return true;return latin>=12?false:null}
+  if(code==='ko'){if(hangul>0)return true;return (han+kana+thai>=3||latin>=12)?false:null}
+  if(code==='th'){if(thai>0)return true;return (han+kana+hangul>=3||latin>=12)?false:null}
+  if(han+kana+hangul+thai>total*.3)return false;
+  if(code==='vi'){if(/[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(t))return true;}
+  const words=t.toLowerCase().match(/[a-zà-ÿ']+/g)||[];
+  if(words.length>=4){const sc=Object.entries(STOP).map(([k,v])=>[k,words.filter(w=>v.has(w)).length]).sort((a,b)=>b[1]-a[1]);
+    if(sc[0][1]>=2&&sc[0][1]>=sc[1][1]+2&&sc[0][0]!==code)return false;
+    if(code==='vi'&&sc[0][1]>=2)return false;}
+  return latin?true:null;
+}
 
 const MODELS=['gemini-3.5-flash-lite','gemini-3.8-flash','gemini-3.5-flash'];
 const THINK=['minimal','low',null];
@@ -185,7 +241,7 @@ const SENS={low:0.03,mid:0.015,high:0.007};
 const SILENCE_END=0.7, MAX_SEG=10, MIN_SPEECH=0.35, PRE_ROLL=0.4, HOLD_TAIL=250, HOLD_MAX=30;
 
 // ---------- 設定與紀錄（只存在本機） ----------
-const DEF={key:'',my:'zh',their:'ja',mode:'hold',face:true,speakThem:true,speakMe:false,natural:true,sens:'mid',model:''};
+const DEF={key:'',my:'zh',their:'ja',mode:'hold',face:true,speakThem:true,speakMe:false,natural:true,sens:'mid',model:'',topic:'',glossary:''};
 const load=(k,d)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
 const S=Object.assign({},DEF,load('tt.settings',{}));
@@ -249,11 +305,12 @@ function langNote(){
 function openSettings(){
   $('key').value=S.key;fillSelect($('myLang'),MY_CHOICES,S.my);fillSelect($('theirLang'),Object.keys(LANGS),S.their);
   $('face').checked=S.face;$('speakThem').checked=S.speakThem;$('speakMe').checked=S.speakMe;$('natural').checked=S.natural;
-  $('sens').value=S.sens;$('model').value=S.model;langNote();$('sheet').classList.add('open');
+  $('sens').value=S.sens;$('model').value=S.model;$('topic').value=S.topic||'';$('glossary').value=S.glossary||'';langNote();$('sheet').classList.add('open');
 }
 function closeSettings(){
   Object.assign(S,{key:$('key').value.trim(),my:$('myLang').value,their:$('theirLang').value,face:$('face').checked,
-    speakThem:$('speakThem').checked,speakMe:$('speakMe').checked,natural:$('natural').checked,sens:$('sens').value,model:$('model').value.trim()});
+    speakThem:$('speakThem').checked,speakMe:$('speakMe').checked,natural:$('natural').checked,sens:$('sens').value,model:$('model').value.trim(),
+    topic:$('topic').value.trim(),glossary:$('glossary').value.trim()});
   modelIdx=0;thinkIdx=0;save('tt.settings',S);$('sheet').classList.remove('open');applyUI();unlockAudioOutput();
   if(!S.key)toast('請先填入 Gemini API Key');
 }
@@ -431,16 +488,28 @@ function wavB64(pcm16k){
 
 // ---------- Gemini ----------
 function buildPrompt(who){
-  const M=LANGS[S.my],T=LANGS[S.their];
-  let p='你是旅遊時的隨身口譯員，協助「我」和「對方」面對面交談。我說話的方式：'+M.speech+'。對方說話的方式：'+T.speech+'。';
-  if(who==='me')p+='這段音訊是「我」在說話。請把我的話（不論混用了哪幾種語言）整體理解後，翻譯成'+T.name+'，譯文會直接給對方看或唸給對方聽。speaker 填 "me"。';
-  else if(who==='them')p+='這段音訊是「對方」在說話。請翻譯成'+M.name+'給我看。speaker 填 "them"。';
-  else p+='請依說話的語言與方式判斷是誰在說：符合「我」的說話方式 → speaker 填 "me"，翻譯成'+T.name+'；符合「對方」的說話方式 → speaker 填 "them"，翻譯成'+M.name+'。';
-  p+=(S.natural?STYLE_NATURAL:STYLE_FULL);
-  if(TW.includes(S.my)||TW.includes(S.their))p+=TAIWAN;
-  p+='輸出 JSON：original 是說話者原話的逐字稿（用說話者的語言書寫；台語寫不出漢字時可用華語大意），translation 是譯文，只譯內容、不加解釋或引號。'
-   +'若音訊只有雜音、音樂、遠處旁人的聊天，或聽不出內容，speaker 填 "none"，original 與 translation 留空；不要臆測或補完聽不清楚的內容。';
-  return p;
+  const my=S.my,their=S.their,L=[];
+  L.push('You are a professional interpreter helping me talk face to face with another person while travelling.\nI speak: '+speechEn(my)+'.\nThe other person speaks: '+speechEn(their)+'.');
+  if(who==='me')L.push('This audio is ME speaking. Understand my whole utterance (whatever mix of languages I use) and translate it into natural spoken '+langEn(their)+'; it will be shown to and read aloud for the other person. Set speaker to "me".');
+  else if(who==='them')L.push('This audio is the OTHER PERSON speaking. Translate it into '+langEn(my)+' for me. Set speaker to "them".');
+  else L.push('Decide who is speaking from the language and manner of speech: if it matches how I speak, set speaker to "me" and translate into '+langEn(their)+'; if it matches the other person, set speaker to "them" and translate into '+langEn(my)+'.');
+  L.push(S.natural?STYLE_NATURAL:STYLE_FULL);
+  L.push(PRO_RULES);
+  if(TW.includes(my)||TW.includes(their))L.push(TAIWAN_UNDERSTAND);
+  const targets=who==='me'?[their]:who==='them'?[my]:[my,their];
+  if(targets.includes('zh'))L.push(ZH_WRITING);
+  const ctx=contextBlock(true);if(ctx)L.push(ctx);
+  L.push('Return JSON: "original" is a transcript of what was said, in the speaker\'s own language (for Taiwanese that cannot be written in characters, give the Mandarin gist); "translation" is ONLY the translation, written entirely in the target language ('
+    +targets.map(langEn).join(' / ')+') — never in the source language, with no quotes or notes. If the audio is only noise, music or distant chatter, or nothing intelligible was said, set speaker to "none" and leave both fields empty; never guess.');
+  for(const t of targets)L.push(OUTPUT_RULE[t]||'');
+  return L.filter(Boolean).join('\n\n');
+}
+function buildFixPrompt(target,text){
+  const L=['Translate the text below into '+langEn(target)+'. It is something said in a live conversation while travelling.',PRO_RULES];
+  if(target==='zh')L.push(ZH_WRITING);
+  const ctx=contextBlock(false);if(ctx)L.push(ctx);
+  L.push('Output ONLY the translation in '+langEn(target)+', nothing else.',OUTPUT_RULE[target]||'','Text:\n'+text);
+  return L.filter(Boolean).join('\n\n');
 }
 const SCHEMA={type:'OBJECT',properties:{speaker:{type:'STRING',enum:['me','them','none']},original:{type:'STRING'},translation:{type:'STRING'}},required:['speaker','original','translation']};
 
@@ -488,7 +557,11 @@ async function pump(){
       const res=await callGemini(buildPrompt(j.who),wavB64(j.pcm));
       const who=j.who||res.speaker;
       if(!res.translation||who==='none'||!who){if(j.who)toast('Gemini 沒有聽出內容，請靠近手機、說清楚一點再試一次',4000);continue}
-      const m={who,original:(res.original||'').trim(),translation:res.translation.trim(),t:Date.now()};
+      const target=who==='me'?S.their:S.my;let tr=res.translation.trim();
+      if(textMatchesLang(tr,target)===false){ // 輸出語言不對（例如該出日文卻出中文）→ 用文字再翻一次
+        try{const f=(await callGemini(buildFixPrompt(target,tr),'',true)).text.trim();if(f&&textMatchesLang(f,target)!==false)tr=f}catch(e){}
+      }
+      const m={who,original:(res.original||'').trim(),translation:tr,t:Date.now()};
       log.push(m);if(log.length>200)log=log.slice(-200);save('tt.log',log);render();
       if(who==='me'&&S.speakThem)await speak(m.translation,LANGS[S.their].tts);
       else if(who==='them'&&S.speakMe)await speak(m.translation,LANGS[S.my].tts);
